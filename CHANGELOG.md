@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.10.3
+
+**Release date:** 2026-12-10
+
+This patch release applies `storage.k8s.io/CSIDriver` objects in the first
+apply stage, together with CRDs, Namespaces and ClusterRoles, instead of
+applying them with the rest of the resources and waiting for the workloads
+that use the driver. This lets a Kustomization install a CSI driver and the
+workloads that mount its volumes in the same revision without those workloads
+being rejected for a missing driver, for example when installing the official
+SPIRE Helm chart on OpenShift.
+
+Fixes:
+- Update fluxcd/pkg dependencies
+  [#1822](https://github.com/fluxcd/kustomize-controller/pull/1822)
+
 ## 1.10.2
 
 **Release date:** 2026-11-20
