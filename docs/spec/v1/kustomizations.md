@@ -440,6 +440,11 @@ the workloads defined in a Kustomization are deployed. For example, before
 installing objects of a certain custom resource kind, the CRDs and the related
 controller must exist in the cluster.
 
+On multi-tenant clusters, platform admins can disable cross-namespace references
+by starting kustomize-controller with the `--no-cross-namespace-refs=true` flag.
+When this flag is set, the Kustomization can only depend on Kustomizations in
+the same namespace.
+
 For example, assuming we have two Kustomizations:
 
 - cert-manager: reconciles the cert-manager CRDs and controller

@@ -134,3 +134,89 @@ stringData:
 		g.Expect(apimeta.IsStatusConditionTrue(resultK.Status.Conditions, meta.StalledCondition)).Should(BeTrue())
 	})
 }
+
+func TestKustomizationReconciler_NoCrossNamespaceRefs_DependsOn(t *testing.T) {
+	g := NewWithT(t)
+	id := "dep-acl-" + randStringRunes(5)
+	revision := "v1.0.0"
+
+	err := createNamespace(id)
+	g.Expect(err).NotTo(HaveOccurred(), "failed to create test namespace")
+
+	dependencyNamespace := fmt.Sprintf("dependency-%v", id)
+	err = createNamespace(dependencyNamespace)
+	g.Expect(err).NotTo(HaveOccurred(), "failed to create dependency namespace")
+
+	artifact, err := testServer.ArtifactFromFiles([]testserver.File{
+		{
+			Name: "configmap.yaml",
+			Body: fmt.Sprintf(`---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: %s
+`, id),
+		},
+	})
+	g.Expect(err).NotTo(HaveOccurred(), "failed to create artifact from files")
+
+	repositoryName := types.NamespacedName{
+		Name:      randStringRunes(5),
+		Namespace: id,
+	}
+	err = applyGitRepository(repositoryName, artifact, revision)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	dependency := &kustomizev1.Kustomization{
+		Name:      "dependency",
+		Namespace: dependencyNamespace,
+		Spec: kustomizev1.KustomizationSpec{
+			Interval: metav1.Duration{Duration: reconciliationInterval},
+			Path:     "./",
+			Suspend:  true,
+			SourceRef: kustomizev1.CrossNamespaceSourceReference{
+				Name: "dependency",
+				Kind: sourcev1.GitRepositoryKind,
+			},
+		},
+	}
+	g.Expect(k8sClient.Create(context.Background(), dependency)).To(Succeed())
+
+	reconciler.NoCrossNamespaceRefs = true
+	defer func() { reconciler.NoCrossNamespaceRefs = false }()
+
+	kustomization := &kustomizev1.Kustomization{
+		Name:      fmt.Sprintf("dependant-%s", randStringRunes(5)),
+		Namespace: id,
+		Spec: kustomizev1.KustomizationSpec{
+			Interval: metav1.Duration{Duration: reconciliationInterval},
+			Path:     "./",
+			SourceRef: kustomizev1.CrossNamespaceSourceReference{
+				Name: repositoryName.Name,
+				Kind: sourcev1.GitRepositoryKind,
+			},
+			TargetNamespace: id,
+			DependsOn: []kustomizev1.DependencyReference{
+				{
+					Name:      dependency.Name,
+					Namespace: dependency.Namespace,
+					ReadyExpr: "true",
+				},
+			},
+		},
+	}
+	g.Expect(k8sClient.Create(context.Background(), kustomization)).To(Succeed())
+
+	resultK := &kustomizev1.Kustomization{}
+	g.Eventually(func() bool {
+		_ = k8sClient.Get(context.Background(), client.ObjectKeyFromObject(kustomization), resultK)
+		return apimeta.IsStatusConditionTrue(resultK.Status.Conditions, meta.StalledCondition)
+	}, timeout, time.Second).Should(BeTrue())
+
+	readyCondition := apimeta.FindStatusCondition(resultK.Status.Conditions, meta.ReadyCondition)
+	g.Expect(readyCondition).ToNot(BeNil())
+	g.Expect(readyCondition.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(readyCondition.Reason).To(Equal(apiacl.AccessDeniedReason))
+	g.Expect(readyCondition.Message).To(ContainSubstring(dependency.Namespace))
+	g.Expect(resultK.Status.LastAppliedRevision).To(BeEmpty())
+}
