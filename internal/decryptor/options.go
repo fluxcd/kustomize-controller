@@ -20,7 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fluxcd/pkg/cache"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 )
 
 // Option is a functional option for configuring the Decryptor.
@@ -42,7 +42,7 @@ func WithTokenCache(tokenCache cache.TokenCache) Option {
 
 // WithSPIFFEBroker sets the client used to fetch JWT-SVIDs for the `spiffe`
 // credential provider.
-func WithSPIFFEBroker(client fluxbroker.Interface) Option {
+func WithSPIFFEBroker(client *brokerapi.Client) Option {
 	return func(o *Decryptor) {
 		o.spiffeBroker = client
 	}

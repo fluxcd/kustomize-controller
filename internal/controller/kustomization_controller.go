@@ -66,13 +66,13 @@ import (
 	"github.com/fluxcd/pkg/runtime/jitter"
 	"github.com/fluxcd/pkg/runtime/patch"
 	"github.com/fluxcd/pkg/runtime/statusreaders"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
 	"github.com/fluxcd/pkg/ssa"
 	"github.com/fluxcd/pkg/ssa/jsondiff"
 	"github.com/fluxcd/pkg/ssa/normalize"
 	ssautil "github.com/fluxcd/pkg/ssa/utils"
 	"github.com/fluxcd/pkg/tar"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/fluxcd/kustomize-controller/internal/decryptor"
@@ -118,7 +118,7 @@ type KustomizationReconciler struct {
 	SOPSAgeSecret                string
 	SOPSVaultConfigMap           string
 	TokenCache                   *cache.TokenCache
-	SPIFFEBroker                 fluxbroker.Interface
+	SPIFFEBroker                 *brokerapi.Client
 
 	// Retry and requeue options
 
