@@ -42,7 +42,6 @@ import (
 	"github.com/fluxcd/pkg/auth/azure"
 	"github.com/fluxcd/pkg/auth/gcp"
 	"github.com/fluxcd/pkg/cache"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	"github.com/getsops/sops/v3/age"
@@ -51,6 +50,7 @@ import (
 	"github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/keyservice"
 	"github.com/getsops/sops/v3/pgp"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	corev1 "k8s.io/api/core/v1"
@@ -143,7 +143,7 @@ type Decryptor struct {
 	// tokenCache is the cache for token credentials.
 	tokenCache *cache.TokenCache
 	// spiffeBroker fetches JWT-SVIDs for the SPIFFE credential provider.
-	spiffeBroker fluxbroker.Interface
+	spiffeBroker *brokerapi.Client
 	// defaultServiceAccount is the default ServiceAccount name used
 	// for decryption authentication when the Kustomization does not
 	// specify one in .spec.decryption.serviceAccountName.
