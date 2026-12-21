@@ -18,12 +18,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/fluxcd/cli-utils/pkg/object"
@@ -35,6 +37,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 )
@@ -265,5 +269,79 @@ stringData:
 
 		g.Expect(k8sClient.Get(context.Background(), configMapName, configMap)).To(Succeed())
 		g.Expect(configMap.Data["key"]).To(Equal(id))
+	})
+}
+
+func TestKustomizationReconciler_waitForInventoryCacheSync(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := kustomizev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("failed to add kustomizev1 to scheme: %v", err)
+	}
+
+	patched := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-ks",
+			Namespace: "default",
+		},
+		Status: kustomizev1.KustomizationStatus{
+			Inventory: &kustomizev1.ResourceInventory{
+				Entries: []kustomizev1.ResourceRef{
+					{ID: "default_cm-a__ConfigMap", Version: "v1"},
+					{ID: "default_cm-x__ConfigMap", Version: "v1"},
+				},
+			},
+		},
+	}
+
+	t.Run("returns false for stale cached inventory and true once synced", func(t *testing.T) {
+		g := NewWithT(t)
+
+		stale := patched.DeepCopy()
+		stale.Status.Inventory = &kustomizev1.ResourceInventory{
+			Entries: []kustomizev1.ResourceRef{
+				{ID: "default_cm-a__ConfigMap", Version: "v1"},
+			},
+		}
+
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&kustomizev1.Kustomization{}).WithObjects(stale).Build()
+		r := &KustomizationReconciler{Client: c}
+		cond := r.waitForInventoryCacheSync(patched)
+
+		done, err := cond(context.Background())
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(done).To(BeFalse())
+
+		stale.Status.Inventory = patched.Status.Inventory.DeepCopy()
+		g.Expect(c.Status().Update(context.Background(), stale)).To(Succeed())
+
+		done, err = cond(context.Background())
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(done).To(BeTrue())
+	})
+
+	t.Run("returns true when object is not found", func(t *testing.T) {
+		g := NewWithT(t)
+
+		c := fake.NewClientBuilder().WithScheme(scheme).Build()
+		r := &KustomizationReconciler{Client: c}
+
+		done, err := r.waitForInventoryCacheSync(patched)(context.Background())
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(done).To(BeTrue())
+	})
+
+	t.Run("propagates non-NotFound client errors", func(t *testing.T) {
+		g := NewWithT(t)
+
+		c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, client client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				return errors.New("boom")
+			},
+		}).Build()
+		r := &KustomizationReconciler{Client: c}
+
+		done, err := r.waitForInventoryCacheSync(patched)(context.Background())
+		g.Expect(err).To(MatchError("boom"))
+		g.Expect(done).To(BeFalse())
 	})
 }

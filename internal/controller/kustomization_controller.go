@@ -32,6 +32,7 @@ import (
 	celtypes "github.com/google/cel-go/common/types"
 	"github.com/opencontainers/go-digest"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -168,6 +170,9 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// Patch finalizers, status and conditions.
 		if err := r.finalizeStatus(ctx, obj, patcher); err != nil {
 			retErr = kerrors.NewAggregate([]error{retErr, err})
+		} else if err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 10*time.Second, true,
+			r.waitForInventoryCacheSync(obj)); err != nil {
+			log.Error(err, "failed to wait for object to sync in-cache after patching")
 		}
 
 		// Record Prometheus metrics.
@@ -1465,6 +1470,24 @@ func (r *KustomizationReconciler) patch(ctx context.Context,
 	}
 
 	return nil
+}
+
+// waitForInventoryCacheSync returns a function that can be used to wait for the
+// cache backing the Kubernetes client to be in sync with the current inventory
+// state of the v1.Kustomization.
+// This is a trade-off between not caching at all, and introducing a slight
+// delay to ensure we always have the latest inventory state.
+func (r *KustomizationReconciler) waitForInventoryCacheSync(obj *kustomizev1.Kustomization) wait.ConditionWithContextFunc {
+	newObj := &kustomizev1.Kustomization{}
+	return func(ctx context.Context) (bool, error) {
+		if err := r.Get(ctx, client.ObjectKeyFromObject(obj), newObj); err != nil {
+			if apierrors.IsNotFound(err) {
+				return true, nil
+			}
+			return false, err
+		}
+		return apiequality.Semantic.DeepEqual(obj.Status.Inventory, newObj.Status.Inventory), nil
+	}
 }
 
 // getClientAndPoller creates a status poller with the custom status readers
