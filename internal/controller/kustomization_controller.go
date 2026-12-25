@@ -44,6 +44,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/kustomize/api/resmap"
+	"sigs.k8s.io/kustomize/api/resource"
+	"sigs.k8s.io/kustomize/kyaml/resid"
 
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling"
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/engine"
@@ -812,6 +815,32 @@ func (r *KustomizationReconciler) generate(obj unstructured.Unstructured,
 	return err
 }
 
+// kustomizeBuildMu serializes access to kyaml's process-global OpenAPI schema
+// across generator.SecureBuild (which resets the global schema via
+// openapi.ResetOpenAPI) and post-build resource operations (res.GetGvk and
+// m.Replace) that read it without holding kyaml's schemaLock. Decryption and
+// variable substitution remain outside the lock so network I/O is not serialized.
+var kustomizeBuildMu sync.Mutex
+
+func secureBuild(workDir, dirPath string, allowRemoteBases bool) (resmap.ResMap, error) {
+	kustomizeBuildMu.Lock()
+	defer kustomizeBuildMu.Unlock()
+	return generator.SecureBuild(workDir, dirPath, allowRemoteBases)
+}
+
+func replaceResource(m resmap.ResMap, res *resource.Resource) error {
+	kustomizeBuildMu.Lock()
+	defer kustomizeBuildMu.Unlock()
+	_, err := m.Replace(res)
+	return err
+}
+
+func resourceGvk(res *resource.Resource) resid.Gvk {
+	kustomizeBuildMu.Lock()
+	defer kustomizeBuildMu.Unlock()
+	return res.GetGvk()
+}
+
 func (r *KustomizationReconciler) build(ctx context.Context,
 	obj *kustomizev1.Kustomization, u unstructured.Unstructured,
 	workDir, dirPath string) ([]byte, error) {
@@ -856,7 +885,7 @@ func (r *KustomizationReconciler) build(ctx context.Context,
 		return nil, fmt.Errorf("error decrypting sources: %w", err)
 	}
 
-	m, err := generator.SecureBuild(workDir, dirPath, !r.NoRemoteBases)
+	m, err := secureBuild(workDir, dirPath, !r.NoRemoteBases)
 	if err != nil {
 		return nil, fmt.Errorf("kustomize build failed: %w", err)
 	}
@@ -871,12 +900,11 @@ func (r *KustomizationReconciler) build(ctx context.Context,
 		if obj.Spec.Decryption != nil {
 			outRes, err := dec.DecryptResource(res)
 			if err != nil {
-				return nil, fmt.Errorf("decryption failed for '%s/%s': %w", res.GetGvk(), res.GetName(), err)
+				return nil, fmt.Errorf("decryption failed for '%s/%s': %w", resourceGvk(res), res.GetName(), err)
 			}
 
 			if outRes != nil {
-				_, err = m.Replace(res)
-				if err != nil {
+				if err = replaceResource(m, res); err != nil {
 					return nil, err
 				}
 			}
@@ -889,12 +917,11 @@ func (r *KustomizationReconciler) build(ctx context.Context,
 				generator.SubstituteWithStrict(r.StrictSubstitutions),
 				generator.SubstituteWithAlways(always))
 			if err != nil {
-				return nil, fmt.Errorf("post build failed for '%s/%s': %w", res.GetGvk(), res.GetName(), err)
+				return nil, fmt.Errorf("post build failed for '%s/%s': %w", resourceGvk(res), res.GetName(), err)
 			}
 
 			if outRes != nil {
-				_, err = m.Replace(res)
-				if err != nil {
+				if err = replaceResource(m, res); err != nil {
 					return nil, err
 				}
 			}
